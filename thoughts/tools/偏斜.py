@@ -484,12 +484,25 @@ def cmd_replay(args):
     return 2
 
 
+def _常数():
+    """2026-11-28 15:5x：间隔不是挑的，是 标定.py 按 86400/每天读得动几条 算的。
+    每轮重读 —— 改了 常数.json 不用重启电波（重启会把正在跑的那一轮丢掉）。"""
+    try:
+        c = json.load(open("/sdcard/dsh/v2/常数.json", encoding="utf-8"))
+        s = c.get("电波间隔秒")
+        return int(s) if s else None
+    except Exception:
+        return None
+
+
 def cmd_loop(args):
     every = 1200
     for i, a in enumerate(args):
         if a == "--every":
             every = int(args[i + 1])
+    _参 = every
     while True:
+        every = _常数() or _参
         try:
             cmd_tick([])
         except Exception as e:  # 一直开着的东西，不许因为一次失败就死

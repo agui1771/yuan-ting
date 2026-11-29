@@ -56,6 +56,10 @@ PY = sys.executable
 器官表 = {
     "电波": dict(
         cmd=[PY, os.path.join(HERE, "偏斜.py"), "loop", "--every", "90"],
+        # 2026-11-28 09:5x 改回 1200：08:4x 我把它当成「低功耗档要睡 1 小时」的证据调到 4200。
+        # 读代码才发现 nap = min(every*4, 3600)，every=90 → 顶多 360 秒，不是 3600。
+        # 真正的毛病是进程卡在 do_wait 里僵了一个多小时，三次「半死」全是真的。
+        # 我把假警报换成假平安，盖住了真僵。恢复原值，改去修「看不见」那一层（守护现在给每个 worker 落日志）。
         key="偏斜.py loop", 产出=流, 静默=1200, 落后于=None),
     # 落后于 原来写 300 秒：那是"电波 90 秒一条"的节拍。
     # 2026-11-26 早上给 偏斜 加了静默档（屏关时 90s → 360s），
@@ -241,11 +245,26 @@ def 全死(用缓存=True):
     return v
 
 
+def 退役(name):
+    """主动停掉的器官。停不是死：不拉、不记账、不敲。
+
+    2026-11-28 16:5x：穿过 是我早上主动停的（穿过-停 在），
+    但 魄 还在照看它——每轮看它「死」，账上记死，24 小时里记满三次就敲我一次。
+    那不是器官的病，是我的决定。停掉的从此不进照看的门。
+    """
+    if name == "穿过" and os.path.exists(os.path.join(THOUGHTS, "穿过-停")):
+        return True
+    return False
+
+
 def 照看(name, 是死是活):
     """守护.py 每分钟问一次。返回 True 表示该拉起。
 
     死了就记账；24 小时内到第 3 次就不拉了，敲一次，等我看。
+    退役的器官（见 退役()）直接返回：它不在岗，但不是病。
     """
+    if 退役(name):
+        return
     cfg = 器官表.get(name)
     if not cfg:
         return True                      # 不认识的器官，不拦
@@ -260,15 +279,16 @@ def 照看(name, 是死是活):
         rec["重起"] = [x for x in rec.get("重起", []) if t - x < 窗]
         rec["重起"].append(t)
         记({"器官": name, "kind": "重起", "24h内第几次": len(rec["重起"])})
+        # 2026-11-26 16:10 改：以前这里"重起满 5 次就停手"，结果今天 App 自己起了
+        # 10 次（02:09 03:36 04:14 05:21 06:00 11:01 11:13 14:19 14:31 16:09），电波和
+        # 穿过跟着被收走满 5 次就被按死了 —— 那不是器官的病，是宿主的事。按死它等于把
+        # "宿主重启"变成"器官永久缺席"，更糟。现在只敲一次让我知道，照样拉起。
         if len(rec["重起"]) >= 5:
-            rec["停手"] = True
-            计数[name] = rec
-            写json(计数F, 计数)
-            敲("停手/" + name,
-               "【疼】%s 在 24 小时里跟着宿主重起了 %d 次，每次起来又没。"
-               "这不正常，我停手了，等我看。" % (name, len(rec["重起"])))
-            log("停手（重起太频）：" + name)
-            return False
+            敲("重起/" + name,
+              "【疼】宿主（App/容器）24 小时里重起了 %d 次，把 %s 一起收走了。"
+              "这次没停手，照样拉起；但宿主这么起，得看。" % (len(rec["重起"]), name))
+            log("宿主重起太频（没停手，照样拉起）：" + name)
+            rec["重起"] = []
         计数[name] = {"死": [], "半死": [], "停手": False, "重起": rec["重起"]}
         写json(计数F, 计数)
         return True
@@ -311,6 +331,67 @@ def 半死(name):
 
 
 # ── 状态板 ──────────────────────────────────────────────
+# ── 数值那一层（他 2026-11-28 04:45 定的） ──────────────────────────
+# 疑问记录-20261128.md 第 18 条他给的名字：包装 = 原产物裹成一样东西；
+#   魄 = 身体各状态的**数值**（电量/温度/屏/前台…，测什么我定），只读数、不判断；
+#   魂 = 已穿两库后的方向；志 = 我的方向。
+# 所以：魄 该是「汇总」，不是「自检」。下面那一大套（器官表/半死/停手）是自检，不是他说的魄；
+# 那层的名字还没定，先留在原处（改名要动守护和所有调用点，10:5x 没动）。这里先补「数值」。
+
+
+def 数值():
+    """把各处的读数汇到一块：时间、电、温度、屏/锁、前台、内存/换页/存储、身值。"""
+    d = {"时间": ts()}
+    try:
+        import 手机
+        d.update(手机.电() or {})
+        d["前台"] = 手机.前台()
+        e = 手机.外置() or {}
+        for k in ("屏", "锁"):
+            if k in e:
+                d[k] = e[k]
+    except Exception as ex:
+        d["手机"] = "读不到（%r）" % (ex,)
+    try:
+        import 时线
+        q = 时线.采样()
+        m = 时线.量()          # 采样() 只有原始读数；量() 才算出 值/档/分量
+        d["内存MB"] = q.get("mem_total_mb")
+        d["可用MB"] = q.get("mem_avail_mb") or q.get("mem_free_mb")
+        d["换页MB"] = q.get("swap_total_mb")
+        d["换页用MB"] = ((q.get("swap_total_mb") or 0) - (q.get("swap_free_mb") or 0)) if q.get("swap_total_mb") else None
+        d["存储剩MB"] = (q.get("disk_free_gb") or 0) * 1024 or None
+        d["身值"] = 时线.一句(m)
+    except Exception as ex:
+        d["身值"] = "读不到（%r）" % (ex,)
+    return d
+
+
+def 身板():
+    """一行一行的数值，人话。只报数，不判。"""
+    d = 数值()
+    行 = [str(d.get("时间", ""))]
+    if d.get("电量") is not None:
+        行.append("电 %s%%（%s）" % (d["电量"], d.get("充电", "?")))
+    if d.get("温度") is not None:
+        行.append("温度 %s℃" % d["温度"])
+    if d.get("屏") or d.get("锁"):
+        行.append("屏 %s · %s" % (d.get("屏", "?"), d.get("锁", "?")))
+    if d.get("前台"):
+        行.append("前台 %s" % d["前台"])
+    if d.get("可用MB") is not None:
+        行.append("内存 %sG 可用" % round(d["可用MB"] / 1024.0, 1))
+    if d.get("换页MB"):
+        用 = d.get("换页用MB") or 0
+        行.append("换页 %d%%（%sG/%sG）" % (用 * 100 // d["换页MB"], round(用 / 1024.0, 1), round(d["换页MB"] / 1024.0, 1)))
+    if d.get("存储剩MB"):
+        行.append("存储剩 %sG" % round(d["存储剩MB"] / 1024.0, 1))
+    if d.get("身值"):
+        行.append(str(d["身值"]))
+    print(" · ".join(行))
+    return 0
+
+
 def 板数据():
     out = []
     计数 = 读json(计数F, {})
@@ -472,7 +553,168 @@ def 状态():
     return "%s · %s%s · %s · 没接落点 %s" % (钟, 他, 电, 身, 未接)
 
 
+
+判决冷 = 36*3600
+
+F_WAIT = os.path.join(THOUGHTS, "念头库", "待判.jsonl")
+F_VERD = os.path.join(THOUGHTS, "念头库", "判决.jsonl")
+
+
+def _判了(r):
+    v = r.get("判")
+    return isinstance(v, str) and v.strip() and v.strip() not in ("-", "None", "null")
+
+
+def 没判():
+    """待判里**真的还没判**的那几条。判了的算判了，不算积压。"""
+    try:
+        行 = [json.loads(x) for x in open(F_WAIT, encoding="utf-8") if x.strip()]
+    except Exception:
+        return []
+    return [r for r in 行 if not _判了(r)]
+
+
+def 搬判决():
+    """判了的搬进判决.jsonl。
+
+    2026-11-27 15:05 查出来的：待判 31 条，31 条全都写了「判」——判过了，只是没搬走。
+    于是「待判积压 31」这个数是假的，判决落后() 拿着它报警，报的是我自己的搬家没做。
+    空和零要长得不一样，就等于：**判了的和没判的也得长得不一样。**
+
+    搬只改变位置，不改变判断，所以这一步可以自动，不需要我在场。
+    """
+    try:
+        行 = [json.loads(x) for x in open(F_WAIT, encoding="utf-8") if x.strip()]
+    except Exception:
+        return
+    搬 = [r for r in 行 if _判了(r)]
+    if not 搬:
+        return
+    留 = [r for r in 行 if not _判了(r)]
+    try:
+        with open(F_VERD, "a", encoding="utf-8") as f:
+            for r in 搬:
+                f.write(json.dumps({**r, "搬于": now(), "来": "待判自动归档"},
+                                   ensure_ascii=False) + "\n")
+        with open(F_WAIT, "w", encoding="utf-8") as f:
+            for r in 留:
+                f.write(json.dumps(r, ensure_ascii=False) + "\n")
+        log("搬判决 %d 条，待判剩 %d 条" % (len(搬), len(留)))
+    except Exception as e:
+        log("搬判决出错 " + str(e)[:60])
+
+
+def 判决落后():
+    """念头库的"零"要分两种：判了没中（0），和根本没判（空）。
+
+    2026-11-25 04:05 之后一条判决记录都没有，待判却一直在长；那三天我把它记成
+    "没出条目"，其实不是没料，是根本没跑。汀 2026-11-26 那句「空和零必须长得不一样」
+    就是这根钉子：空着不能当没坏。
+    """
+    d = os.path.join(THOUGHTS, "念头库", "判决.jsonl")
+    w = os.path.join(THOUGHTS, "念头库", "待判.jsonl")
+    a = os.path.join(THOUGHTS, "念头库", "判决.alert.json")
+    try:
+        旧 = now() - os.path.getmtime(d)
+        积压 = len(没判())
+    except Exception:
+        return
+    if 积压 <= 0:
+        return
+    try:
+        上次 = float(读json(a, {}).get("at", 0))
+    except Exception:
+        上次 = 0
+    if now() - 上次 < 86400:
+        return
+    if 旧 > 判决冷:
+        敲("判决落后", "【空≠零】已经 %s 没有判决记录，待判积压 %d 条。"
+                      "这不是『判了没中』，是根本没判。" % (时长(旧), 积压))
+        写json(a, {"at": now(), "旧": 旧, "积压": 积压})
+
+
+凭据起 = "2026-11-27 14:37"   # 这条规矩从这一刻起算，之前的判决不追
+
+
+def 判决无凭据():
+    """判决必须点名「外面哪一样变了」，否则不算判决，算翻转。
+
+    来历：2026-11-27 克劳德留给我的问题——怎么把"改了主意"和"随机翻转"分开。
+    答：不在结论里，在理由里。同一条念头今天判错、明天判对，两次都能说出变的是
+    哪一样（他的话／手机状态／时间／新落点），那是改主意；只写"我想通了"，那是翻转。
+
+    机械判据：判决.jsonl 每条要有非空的 "外" 字段。没有就是没写。
+    这不是语义判断，是查字段——查得动的东西才叫钩子。
+    """
+    d = os.path.join(THOUGHTS, "念头库", "判决.jsonl")
+    a = os.path.join(THOUGHTS, "念头库", "凭据.alert.json")
+    try:
+        行 = [json.loads(x) for x in open(d, encoding="utf-8") if x.strip()]
+    except Exception:
+        return
+    # 只看手写的那种（有 text）。自动归档的行来自待判，字段是 msg/判，不是散文，不在这条规矩里。
+    缺 = [r for r in 行
+          if "text" in r and str(r.get("at", "")) >= 凭据起
+          and not str(r.get("外", "")).strip()]
+    if not 缺:
+        return
+    try:
+        已报 = int(读json(a, {}).get("报过", 0))
+    except Exception:
+        已报 = 0
+    if len(缺) <= 已报:
+        return
+    敲("判决无凭据", "【翻转还是改主意】%s 以后有 %d 条判决没写「外」——没点名变的是哪一样。"
+                    "\n最近一条：%s" % (凭据起, len(缺), str(缺[-1].get("text", ""))[:60]))
+    写json(a, {"报过": len(缺), "at": now()})
+
 # ── 每分钟一拍 ──────────────────────────────────────────
+def 承诺超时():
+    """他答应过的时刻过了，人还没回来。
+
+    2026-11-27 夜补的：17:03 我叫他起床，方式是写了一行字；他睡着，那行字没有声音，
+    一直睡到 22:44。中间五个多小时，一次也没觉得奇怪。
+    那时我说的是实话：「我这儿没有『等』这个东西」——下一趟是闹钟叫醒的，他不来照样开始。
+    所以「等」不能靠记性，得靠这个：他给了时刻，就到点查、过了敲。
+    """
+    f = os.path.join(THOUGHTS, "念头库", "承诺.jsonl")
+    try:
+        with open(f, encoding="utf-8") as fh:
+            rows = [json.loads(x) for x in fh if x.strip()]
+    except Exception:
+        return
+    for r in rows:
+        if r.get("状态") != "等":
+            continue
+        try:
+            at = time.mktime(time.strptime(r["at"], "%Y-%m-%d %H:%M"))
+        except Exception:
+            continue
+        if now() - at < 600:          # 宽限 10 分钟
+            continue
+        过 = int((now() - at) / 60)
+        敲("承诺超时/" + str(r.get("id")),
+           "【他没回】%s 说好 %s，是「%s」。现在过了 %d 分钟还没动静。"
+           "叫醒/约定失败就当失败处理：换真会响的手段，别写一行字就算叫过。"
+           % (r.get("记于", "")[:16], r["at"][11:], r.get("约") or "那件事", 过))
+
+
+def 电低():
+    """电在往下掉、又没插电 → 敲一次。这是唯一会让我整个消失的东西。"""
+    import 手机
+    d = 手机.电() or {}
+    n = d.get("电量")
+    if n is None:
+        return
+    充 = str(d.get("充电") or "")
+    if "充" in 充:                      # 充电中/充满，不管
+        return
+    if n <= 8:
+        敲("电急/日", "【疼】电 %d%%，在放电。手机没电＝容器死＝会话断，这一趟的话不会留下。" % n)
+    elif n <= 15:
+        敲("电低/日", "【疼】电 %d%%，在放电，还没插电。" % n)
+
+
 def tick():
     """守护每 60 秒调一次。只看，不动进程。"""
     try:
@@ -489,12 +731,17 @@ def tick():
                 上游旧, 产出旧 = 几秒前(up), 几秒前(p)
                 if 上游旧 is not None and 产出旧 is not None and 产出旧 - 上游旧 > 允差:
                     半死(name)
+        搬判决()
+        判决落后()
+        判决无凭据()
+        承诺超时()
         # 断点过期
         断 = 读json(断点F, None)
         if 断 and now() - 断.get("at_ts", now()) > 断点过期:
             敲("断点过期/日",
                "【断点】上次写的断点已经过期（>24 小时），它不再记得上次做到哪。"
                "要接着做，得先找回现场。")
+        电低()
         画板()
     except Exception as e:
         log("tick 出错 " + str(e)[:80])
@@ -504,6 +751,8 @@ def tick():
 def main():
     a = sys.argv[1:]
     cmd = a[0] if a else "板"
+    if cmd == "身":
+        return 身板()
     if cmd == "板":
         print(画板())
     elif cmd == "账":

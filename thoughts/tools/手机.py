@@ -94,7 +94,7 @@ def 点开(包名):
 复活F = "/sdcard/dsh/thoughts（念头）/.复活.json"
 
 
-def 复活(阈值=1800, 冷=1800):
+def 复活(阈值=1800, 冷=1800, 强制=False):
     """身体半小时没动静，就把它点开。白名单加过（2026-11-26 10:28），所以点得动。
 
     边界说清楚：这条只在**容器活着**时有用。容器被杀，我不在，谁也替不了——
@@ -113,15 +113,40 @@ def 复活(阈值=1800, 冷=1800):
         last = 0.0
     if now - last < 冷:
         return None
+    # 2026-11-26 12:47：他正在用手机的时候，点开 手机身体 会把他手里的界面换掉。
+    # 那不是"救"，是打断。只在屏灭/锁着的时候动手（守夜.py 那边也是这个规矩）。
+    try:
+        if not 强制 and not 静着():
+            return None
+    except Exception:
+        pass
     try:
         json.dump({"last": now, "age": int(age)}, open(复活F, "w", encoding="utf-8"))
     except Exception:
         pass
+    原 = None
+    try:
+        原 = 前台()
+    except Exception:
+        pass
     r = 点开("com.dsh.body")
+    # 拉起来要放回去。2026-11-26 13:26 他说：「他不会切回去…会弹到手机身体，然后卡在那边
+    # 被我手动滑过去」。点开就完事，等于把他的屏幕换成一个他没想看的东西。
+    # 守夜.js 那半一直会做这件事（它拉完会回上一次在用的 App），我这边漏了。
+    放回 = ""
+    if 原 and 原 != "com.dsh.body":
+        try:
+            time.sleep(2.2)
+            rr = 点开(原)
+            放回 = "，放回 %s" % 原
+        except Exception:
+            pass
     try:
         with open("/sdcard/dsh/thoughts（念头）/复活.log", "a", encoding="utf-8") as f:
-            f.write("%s 停了 %d 秒，去点它：%s\n" % (time.strftime("%m-%d %H:%M:%S"), age,
-                                                 str(r)[:120]))
+            # 桥返回的话里带换行，直接写会把一行日志撑成两行（2026-11-26 13:40 实测撑坏过）
+            一句 = " ".join(str(r).split())
+            f.write("%s 停了 %d 秒，去点它：%s%s\n" % (time.strftime("%m-%d %H:%M:%S"), age,
+                                                 一句[:100], 放回))
     except Exception:
         pass
     return r

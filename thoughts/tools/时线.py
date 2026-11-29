@@ -226,6 +226,14 @@ VALUEF = os.environ.get("DSH_VALUE_LOG") or os.path.join(THOUGHTS, "身值.jsonl
           ("日结守", "日结守.py _loop"),
           ("守护", "守护.py loop"))
 
+# 2026-11-28 16:5x：穿过 是我主动停的（穿过-停 在），停之前它就已经不写了。
+# 但它一直挂在 半身 里，于是每封醒信都写「半身 4/5（没的：穿过）」——
+# 这不是病情，是退役的器官还在算人头。退役的从分母里去掉。
+_退役 = {}
+if os.path.exists(os.path.join(THOUGHTS, "穿过-停")):
+    _退役["穿过"] = True
+半身们 = tuple(x for x in 半身们 if not _退役.get(x[0]))
+
 
 def _G(mb):
     return "%.1fG" % (mb / 1024.0) if mb >= 1024 else "%dM" % mb
@@ -649,8 +657,19 @@ def 体感(带唤=True):
     上 = 上次醒()
     if 上 is None:
         return "这是第一条时线，还没有上一次。"
-    隔 = now() - 上
     中 = 中间(上 + 1, now())
+    # 2026-11-27 04:26 修：算「睡了多久」不能只认醒印。
+    # 醒印只在 记/开场 的那一刻写；醒着说了很久却没记，醒来就会报一个虚长的睡眠。
+    # 今天的实例：22:55 记的时线，之后一直说到 01:46，04:24 那封信却写「你睡了 5.5 小时」——
+    # 醒印停在 22:55，而会话文件的 mtime 才是「最后一次有人说话」的真时刻。
+    基 = 上
+    末 = 中.get("对话最后动静")
+    if 末:
+        try:
+            基 = max(上, time.mktime(time.strptime(末, "%Y-%m-%d %H:%M:%S")))
+        except Exception:
+            pass
+    隔 = now() - 基
     try:                       # 身值只算一次，唤和体感共用
         q = 量()
         记值(q)

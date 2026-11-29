@@ -100,6 +100,40 @@ def _backlog():
     return rows - seen
 
 
+def _recent_bao(k=20):
+    """最近 k 条落点判决里，判「包」的有几条，返回 (判了几条, 包几条)。
+
+    2026-11-27 夜定：**只有能判出东西的时候，积压才算积压。**
+    当天随机抽 20 条冷判全是「不包」（累计 0/23），所以那时候的
+    「落点攒了 657 条还没判」不是债，是噪声——它逼我去清一件清不出东西的活。
+    判出 0 个包就不敲；敲的时候也得带上包率，别只报个吓人的总数。
+    """
+    rows = []
+    try:
+        with open(os.path.join(THOUGHTS, "念头库", "判决.jsonl"), encoding="utf-8") as f:
+            for l in f:
+                if not l.strip():
+                    continue
+                try:
+                    r = json.loads(l)
+                except Exception:
+                    continue
+                if r.get("来") == "落点":
+                    rows.append(r)
+    except Exception:
+        return 0, 0
+    rows = rows[-k:]
+    bao = 0
+    for r in rows:
+        t = str(r.get("text", ""))
+        if "不包" not in t:
+            bao += 1
+    return len(rows), bao
+
+
+SILENT = []
+
+
 def scan():
     """返回 [(kind, msg, key)]，不写盘。"""
     out = []
@@ -109,13 +143,33 @@ def scan():
             out.append(("池到头", "%s 只剩 %d 位，这一代的料快断了" % (k, v), "pool:" + k))
         elif v <= POOL_WARN:
             out.append(("池将尽", "%s 只剩 %d 位" % (k, v), "pool:" + k))
+    # 2026-11-28 09:5x：08:4x 我把电波的链断上限从 25 分钟改成 75，理由是「低功耗档最长睡 1 小时」。
+    # 那个理由是错的（nap 顶多 360 秒）。真正的毛病是守护把 worker 的输出丢进 DEVNULL，
+    # 它卡死一个多小时，盘上一个字都没留下。25 分钟这条对；改成「穿过停了就不报」保留。
     for name, p in (("电波", STREAM), ("穿过", POINTS)):
+        if name == "穿过" and os.path.exists(os.path.join(THOUGHTS, "穿过-停")):
+            continue
         a = _age_min(p)
         if a is not None and a > CHAIN_MIN:
             out.append(("链断", "%s %.0f 分钟没写东西了" % (name, a), "chain:" + name))
+    # 2026-11-28 06:5x：新那套流程的开关（包装欠/拍板欠/读欠）。
+    # 壳在这儿挂，判据在 /sdcard/dsh/v2/欠账.py —— 两类提醒不要各写一份钟表。
+    try:
+        import importlib.util
+        _p = "/sdcard/dsh/v2/欠账.py"
+        _spec = importlib.util.spec_from_file_location("qz", _p)
+        _m = importlib.util.module_from_spec(_spec)
+        _spec.loader.exec_module(_m)
+        out.extend(_m.scan())
+    except Exception as e:
+        SILENT.append("欠账扫不了：%s" % str(e)[:60])
     n = _backlog()
     if n is not None and n >= BACKLOG:
-        out.append(("积压", "落点攒了 %d 条还没判" % n, "backlog"))
+        jn, bao = _recent_bao()
+        if bao > 0:
+            out.append(("积压", "落点 %d 条没判（最近判的 %d 条里包 %d 条）" % (n, jn, bao), "backlog"))
+        else:
+            SILENT.append("积压 %d 条，但最近判的 %d 条里一个包都没有 —— 不敲" % (n, jn))
     return out
 
 
@@ -154,6 +208,8 @@ def _push(kind, msg, key):
 def main():
     write = not (len(sys.argv) > 1 and sys.argv[1] == "status")
     items = scan()
+    for s in SILENT:
+        print("· %s" % s)
     if not items:
         print("现在没有该敲的")
         return 0

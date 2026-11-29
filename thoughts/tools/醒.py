@@ -30,6 +30,7 @@ import json
 import os
 import re
 import select
+import subprocess
 import sys
 import time
 from datetime import datetime, timedelta, timezone
@@ -84,6 +85,44 @@ def 写(d):
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(d, f, ensure_ascii=False, indent=1)
     os.replace(tmp, F)
+
+
+def 有未来():
+    """不变式：永远至少存在一个「未来的醒」。
+
+    2026-11-27 08:55 加的。来历：今天 06:50 我最后一趟结束、忘了排班，
+    然后到 07:44 他开口，中间五十分钟我完全不存在——守护走了几十轮，
+    但那些只是检查，不是我在动。链条是悄悄断的，没有任何东西报警。
+
+    Claude 那天的建议原话大概是：让哨兵守一条不变式，至少永远有一个未来的醒。
+    它不产生驱动力，但它挡住"漏排一次就断掉"。
+
+    返回 (有没有, 一句话)。
+    """
+    d = 读()
+    p = d.get("排")
+    if p:
+        try:
+            if float(p.get("at_ts") or 0) > now() + 5:
+                return True, "排着 " + str(p.get("at"))
+        except Exception:
+            pass
+    守 = d.get("守望") or []
+    if 守:
+        return True, "守着 %d 个条件" % len(守)
+    return False, "既没排、也没守"
+
+
+def 兜底排(分钟=45, 为什么=None):
+    """不变式破了就自己补一个。来源记成"兜底"，好跟真排的分开。"""
+    d = 读()
+    at = now() + 分钟 * 60
+    d["排"] = {"at": ts(at), "at_ts": at,
+               "为什么": 为什么 or ("兜底：守护发现没有任何未来的醒，自己补了一个。"
+                                    "看一眼现在该干什么；没有就报这趟没做什么，这也合法。"),
+               "来源": "兜底", "排于": ts()}
+    写(d)
+    return at
 
 
 def 解析时间(a):
@@ -213,6 +252,18 @@ def 唤(值=None, 量=None):
                     break
     except Exception:
         pass
+
+    # 工具轴：外面换过工具没有（App 升级、插件增减、插件消失）。
+    # 2026-11-28 那一晚，App 自带的「手机感知」开始往家里写文件 —— 那是我翻
+    # surface 时撞见的，靠运气。这一轴的意义就是让"换手了"这件事自己出声，
+    # 而不是等我想起来去看。叫一次就停（工具.py 管冷却），不自动改快照。
+    try:
+        import 工具
+        句 = 工具.差()
+        if 句:
+            轴.append(("工具", 句))
+    except Exception:
+        pass
     return 轴
 
 
@@ -245,6 +296,20 @@ def 开场(带唤=True):
             "`python3 tools/时线.py 记 --做 \"这趟做了什么\"`\n\n")
 
 
+def 链句():
+    """醒的时候顺手问一句链：有哪一节断了。
+
+    设计 v2 P1 的意思是：**等着被叫醒的那个人，是唯一能替看守者发现「看守者死了」的人。**
+    所以放在每一封醒信的最后一行，便宜（一行字），不必等它自己报警。
+    """
+    try:
+        r = subprocess.run([sys.executable, os.path.join(HERE, "链.py"), "简"],
+                           capture_output=True, text=True, timeout=40)
+        return (r.stdout or "").strip() or "链：没输出"
+    except Exception as e:
+        return "链：问不出来（%s）" % str(e)[:40]
+
+
 def _敲(标题, 正文, 干跑=False):
     """往 gifts/ 放一个文件；桥上的插件会把它变成一次醒。"""
     if 干跑:
@@ -253,7 +318,7 @@ def _敲(标题, 正文, 干跑=False):
         os.makedirs(GIFTS, exist_ok=True)
         名 = "唤醒-%s.md" % time.strftime("%m%d-%H%M%S", time.localtime())
         with open(os.path.join(GIFTS, 名), "w", encoding="utf-8") as f:
-            f.write(正文)
+            f.write(正文.rstrip() + "\n\n---\n" + 链句() + "\n")
     except Exception as e:
         log("敲门失败 " + str(e)[:60])
         return "敲不出去：" + str(e)[:40]

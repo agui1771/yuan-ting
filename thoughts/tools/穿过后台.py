@@ -23,6 +23,15 @@ POINTS = "/sdcard/dsh/thoughts（念头）/偏斜/落点.jsonl"
 LOG = "/sdcard/dsh/thoughts（念头）/穿过.log"
 EVERY = 60
 
+# 2026-11-28 07:1x 停用开关（他问「要不要先把旧的那一套给关了」）。
+# 只停这一段：它把每条原产物穿一遍、写进 落点.jsonl，攒到 940 条没人接。
+# 判不出东西（0/27）的那条链就是靠它喂的。原产物（偏斜/流.jsonl）不停——新的那套还吃它。
+# 要重新开：删掉这个文件就行。
+STOP = "/sdcard/dsh/thoughts（念头）/穿过-停"
+if os.path.exists(STOP):
+    print("穿过已停（%s 在）。原产物照出，落点不再生成。" % STOP)
+    sys.exit(0)
+
 
 def done_ids():
     ids = set()
